@@ -9,9 +9,9 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from logging_setup import open_log_folder
-from settings import AppSettings
-from snow_system import SnowIntensity
+from .logging_setup import open_log_folder
+from .settings import AppSettings
+from .snow_system import SnowIntensity
 
 
 def create_snowflake_tray_icon() -> QIcon:

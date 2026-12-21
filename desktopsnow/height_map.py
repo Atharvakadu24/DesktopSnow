@@ -10,10 +10,10 @@ import numpy as np
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 
-from window_tracker import Surface
+from .window_tracker import Surface
 
 if TYPE_CHECKING:
-    from effects import EffectSystem
+    from .effects import EffectSystem
 
 # ---------------------------------------------------------------------------
 # Tunable piling & melt constants

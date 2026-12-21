@@ -29,7 +29,7 @@ def _autostart_command() -> str:
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")
     runner = str(pythonw) if pythonw.exists() else str(exe)
-    script = str(Path(__file__).resolve().with_name("main.py"))
+    script = str(Path(__file__).resolve().parent.parent / "main.py")
     return f'"{runner}" "{script}"'
 
 

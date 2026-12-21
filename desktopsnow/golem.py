@@ -9,10 +9,10 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtGui import QPainter
 
-from effects import EffectSystem
-from golem_art import SCARF_COLORS, GolemArtCache, GolemSpriteSet, draw_golem
-from height_map import HeightMapManager
-from window_tracker import Surface
+from .effects import EffectSystem
+from .golem_art import SCARF_COLORS, GolemArtCache, GolemSpriteSet, draw_golem
+from .height_map import HeightMapManager
+from .window_tracker import Surface
 
 # ---------------------------------------------------------------------------
 # Tunable golem constants

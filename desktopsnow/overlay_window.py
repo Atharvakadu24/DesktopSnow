@@ -13,15 +13,15 @@ from PySide6.QtCore import QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QScreen
 from PySide6.QtWidgets import QWidget
 
-from effects import EffectSpriteBank, EffectSystem, SantaSleigh
-from golem import GolemManager
-from height_map import HeightMapManager
-from logging_setup import SubsystemGuard
-from snow_system import FlakeSpriteBank, SnowIntensity, SnowSystem
-from window_tracker import WindowTracker, get_monitor_physical_rects
+from .effects import EffectSpriteBank, EffectSystem, SantaSleigh
+from .golem import GolemManager
+from .height_map import HeightMapManager
+from .logging_setup import SubsystemGuard
+from .snow_system import FlakeSpriteBank, SnowIntensity, SnowSystem
+from .window_tracker import WindowTracker, get_monitor_physical_rects
 
 if TYPE_CHECKING:
-    from snowplow import SnowplowCoordinator
+    from .snowplow import SnowplowCoordinator
 
 # Win32 extended window style constants
 GWL_EXSTYLE = -20

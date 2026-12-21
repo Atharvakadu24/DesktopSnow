@@ -11,8 +11,8 @@ from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QRadialGradient
 
 if TYPE_CHECKING:
-    from effects import EffectSystem
-    from height_map import HeightMapManager
+    from .effects import EffectSystem
+    from .height_map import HeightMapManager
 
 # ---------------------------------------------------------------------------
 # Tunable snowfall constants
@@ -441,7 +441,7 @@ class SnowSystem:
         min_spd, max_spd = SPEED_RANGES[layer]
         flake.fall_speed = min_spd + layer_t * (max_spd - min_spd)
         diameter = self._sprite_bank.DIAMETERS[size_idx]
-        from height_map import ACCUMULATION_RATE
+        from .height_map import ACCUMULATION_RATE
         flake.snow_amount = ACCUMULATION_RATE * (0.55 + 0.30 * diameter)
 
         min_op, max_op = OPACITY_RANGES[layer]

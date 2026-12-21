@@ -10,14 +10,14 @@ from typing import TYPE_CHECKING, List, Optional, Tuple
 import numpy as np
 from PySide6.QtGui import QPainter
 
-from effects import EffectSystem
-from golem import GolemManager
-from height_map import MELT_RADIUS, MELT_RATE, MELT_TRIGGER_DISTANCE, HeightMapManager
-from snowplow_art import SnowplowArtCache, SnowplowSpriteSet, draw_berm, draw_snowplow
-from window_tracker import Surface
+from .effects import EffectSystem
+from .golem import GolemManager
+from .height_map import MELT_RADIUS, MELT_RATE, MELT_TRIGGER_DISTANCE, HeightMapManager
+from .snowplow_art import SnowplowArtCache, SnowplowSpriteSet, draw_berm, draw_snowplow
+from .window_tracker import Surface
 
 if TYPE_CHECKING:
-    from overlay_window import OverlayWindow
+    from .overlay_window import OverlayWindow
 
 # ---------------------------------------------------------------------------
 # Tunable snowplow constants

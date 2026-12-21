@@ -1,0 +1,1 @@
+"""DesktopSnow package."""
