@@ -18,9 +18,9 @@ if TYPE_CHECKING:
 # Tunable snowfall constants
 # ---------------------------------------------------------------------------
 COUNTS: Dict[str, int] = {
-    "Light": 50,
-    "Medium": 90,
-    "Heavy": 150,
+    "Light": 58,
+    "Medium": 105,
+    "Heavy": 170,
 }
 
 # Depth layer weights (must sum to 1.0): far (1-2 px), mid (2-3 px), near (3-4 px)
@@ -78,8 +78,8 @@ class FlakeSpriteBank:
     """
 
     # Logical diameters (px) grouped by depth layer:
-    # 0..2 = far (1.0-2.0 px), 3..4 = mid (2.0-3.0 px), 5..6 = near (3.0-4.0 px)
-    DIAMETERS: Tuple[float, ...] = (1.1, 1.5, 1.9, 2.3, 2.8, 3.4, 3.9)
+    # 0..2 = far (1.0-2.0 px), 3..4 = mid (2.4-3.0 px), 5..6 = near (3.6-4.2 px)
+    DIAMETERS: Tuple[float, ...] = (1.1, 1.5, 1.9, 2.4, 3.0, 3.6, 4.2)
     LAYER_SIZE_INDICES: Dict[str, Tuple[int, ...]] = {
         "far": (0, 1, 2),
         "mid": (3, 4),
