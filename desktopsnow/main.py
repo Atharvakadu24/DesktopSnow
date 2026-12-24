@@ -301,8 +301,13 @@ def acquire_single_instance_lock() -> QLockFile | None:
     """Acquire single-instance QLockFile; return None if another instance is running."""
     lock_path = QDir.tempPath() + "/DesktopSnow.lock"
     lock = QLockFile(lock_path)
-    lock.setStaleLockTime(0)
+    lock.setStaleLockTime(5000)
     if not lock.tryLock(100):
+        # If process was force-killed (e.g. stop.bat), stale lock can be cleared if owner is dead
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            lock.removeStaleLockFile()
+            if lock.tryLock(100):
+                return lock
         return None
     return lock
 

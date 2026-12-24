@@ -179,7 +179,6 @@ class OverlayWindow(QWidget):
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool
-            | Qt.WindowType.WindowTransparentForInput
             | Qt.WindowType.WindowDoesNotAcceptFocus
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -202,6 +201,8 @@ class OverlayWindow(QWidget):
         self._is_click_through: bool = True
         self._melt_hover_time: float = 0.0
         self._last_move_time: float = time.perf_counter()
+        self._last_local_cx: float = -9999.0
+        self._last_local_cy: float = -9999.0
         self._snow = SnowSystem(
             width=geo.width(),
             height=geo.height(),
@@ -420,6 +421,8 @@ class OverlayWindow(QWidget):
         dpr = max(1.0, self._screen.devicePixelRatio())
         local_cx = (cx_phys - pl) / dpr
         local_cy = (cy_phys - mon_top) / dpr
+        self._last_local_cx = local_cx
+        self._last_local_cy = local_cy
         w_log = (pr - pl) / dpr
         h_log = (pb - mon_top) / dpr
         in_bounds = -40.0 <= local_cx <= w_log + 40.0 and -40.0 <= local_cy <= h_log + 40.0
@@ -432,8 +435,15 @@ class OverlayWindow(QWidget):
 
         # Hover-to-melt: start only after ~0.6 s on a loose pile, never while holding
         if self._melt_enabled and in_bounds and not self._builder.is_holding:
-            over_pile = self._builder.hit_test_interactive(local_cx, local_cy, self._height_map)
-            if over_pile:
+            over_loose_pile = any(
+                s.left <= local_cx <= s.right
+                and (p := self._height_map._piles.get(s.hwnd)) is not None
+                and p.has_snow
+                and p.is_x_visible(local_cx)
+                and (s.top_y - p.height_at(local_cx) - 40.0 <= local_cy <= s.top_y + 40.0)
+                for s in self._height_map._draw_surfaces
+            )
+            if over_loose_pile:
                 self._melt_hover_time += dt
             else:
                 self._melt_hover_time = 0.0
@@ -618,6 +628,16 @@ class OverlayWindow(QWidget):
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         try:
+            if not self._is_click_through:
+                # Invisible alpha=1 hit-pad so UpdateLayeredWindow delivers clicks over thin piles
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 1))
+                painter.drawRect(
+                    int(self._last_local_cx) - 20,
+                    int(self._last_local_cy) - 20,
+                    40,
+                    40,
+                )
             self._snow.draw(painter)
             self._builder.draw(painter)
             if self._guard is None or self._guard.is_enabled("golems"):

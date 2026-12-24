@@ -232,7 +232,7 @@ class WindowTracker:
             return
 
         now = time.perf_counter()
-        fg = int(_GetForegroundWindow()) if _GetForegroundWindow is not None else 0
+        fg = int(_GetForegroundWindow() or 0) if _GetForegroundWindow is not None else 0
         quick_hwnds: List[int] = []
 
         def _quick_cb(hwnd: int, _lparam: int) -> bool:
@@ -401,7 +401,7 @@ class WindowTracker:
                         _QUNS_PRESENTATION_MODE,
                     ):
                         # Only treat D3D/presentation as covering the monitor containing the foreground window
-                        fg = int(_GetForegroundWindow()) if _GetForegroundWindow else 0
+                        fg = int(_GetForegroundWindow() or 0) if _GetForegroundWindow else 0
                         if fg:
                             b = _get_window_bounds(fg)
                             if b and b[2] > phys_left and b[0] < phys_right and b[3] > phys_top and b[1] < phys_bottom:
@@ -409,7 +409,7 @@ class WindowTracker:
 
             if _GetForegroundWindow is None:
                 return False
-            fg = int(_GetForegroundWindow())
+            fg = int(_GetForegroundWindow() or 0)
             if not fg or fg in self._own_hwnds:
                 return False
             if not win32gui.IsWindowVisible(fg):
