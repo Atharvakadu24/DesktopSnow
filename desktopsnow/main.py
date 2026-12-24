@@ -15,6 +15,7 @@ from .logging_setup import SubsystemGuard, setup_logging
 from .overlay_window import OverlayWindow
 from .settings import AppSettings, load_settings, save_settings, set_autostart
 from .snow_system import FlakeSpriteBank, SnowIntensity
+from .snowman_builder import SnowmanBuilder
 from .snowplow import SnowplowCoordinator
 from .tray import TrayController
 
@@ -122,6 +123,8 @@ class DesktopSnowApp:
         self._last_autostart = self._settings.start_with_windows
         self._sprite_banks: Dict[float, FlakeSpriteBank] = {}
         self._overlays: List[OverlayWindow] = []
+        self._builder = SnowmanBuilder()
+        self._builder.enabled = self._settings.build_snowmen
         self._snowplow = SnowplowCoordinator()
         self._snowplow.enabled = self._settings.plow_enabled
         if debug_plow:
@@ -207,6 +210,7 @@ class DesktopSnowApp:
     def _on_settings_changed(self, settings: AppSettings) -> None:
         self._settings = settings.normalized()
         self._snowplow.enabled = self._settings.plow_enabled
+        self._builder.enabled = self._settings.build_snowmen
         if self._settings.start_with_windows != self._last_autostart:
             set_autostart(self._settings.start_with_windows)
             self._last_autostart = self._settings.start_with_windows
@@ -219,6 +223,7 @@ class DesktopSnowApp:
         now = time.perf_counter()
         if now - self._last_plow_tick_time >= 0.010:
             self._last_plow_tick_time = now
+            self._builder.update(dt, self._overlays)
             self._snowplow.update(dt, self._overlays)
 
     def _toggle_pause_hotkey(self) -> None:
@@ -240,6 +245,7 @@ class DesktopSnowApp:
     def _clear_all_snow(self) -> None:
         for overlay in self._overlays:
             overlay.clear_all_snow()
+        self._builder.clear_all(self._overlays)
         self._snowplow.on_clear_all_snow()
 
     def _rebuild_overlays(self) -> None:
@@ -258,6 +264,8 @@ class DesktopSnowApp:
                 debug_surfaces=self._debug_surfaces,
                 debug_perf=self._debug_perf,
                 snowplow=self._snowplow,
+                builder=self._builder,
+                all_overlays=self._overlays,
                 on_frame_tick=self._on_overlay_tick,
                 guard=self._guard,
             )

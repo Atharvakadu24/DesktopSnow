@@ -1,23 +1,27 @@
-"""Interactive snowball scooping, rolling, stacking, and snowman building."""
+"""Interactive snowball scooping, rolling, stacking, and snowman building (DPI-aware global coords)."""
 
 from __future__ import annotations
 
 import math
 import random
-from typing import List, Optional, Tuple
+import time
+from typing import TYPE_CHECKING, List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QRadialGradient
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QRadialGradient
 
-from .effects import EffectSystem
-from .height_map import HeightMapManager
-from .window_tracker import Surface
+if TYPE_CHECKING:
+    from .overlay_window import OverlayWindow
+    from .window_tracker import Surface
 
 MAX_LOOSE_BALLS = 24
 MAX_SNOWMEN = 6
-MIN_BALL_RADIUS = 6.5
-MAX_BALL_RADIUS = 24.0
-HARD_IMPACT_SPEED = 580.0
+MIN_BALL_RADIUS = 7.5      # Logical px
+MAX_BALL_RADIUS = 28.0     # Logical px
+GRAVITY_LOGICAL = 650.0    # Logical px/s^2
+MAX_THROW_SPEED = 1100.0   # Logical px/s
+HARD_IMPACT_SPEED = 680.0  # Logical px/s
+GRAB_PAD_LOGICAL = 10.0    # Logical px
 
 _SCARF_PALETTE: Tuple[Tuple[QColor, QColor], ...] = (
     (QColor(214, 48, 56), QColor(162, 26, 34)),
@@ -28,7 +32,7 @@ _SCARF_PALETTE: Tuple[Tuple[QColor, QColor], ...] = (
 
 
 class SnowBall:
-    """A scoopable, rollable, stackable snowball."""
+    """A scoopable, rollable, stackable snowball (pos in physical px, radius in logical px)."""
 
     __slots__ = (
         "x",
@@ -50,7 +54,7 @@ class SnowBall:
         self.y = y
         self.vx = 0.0
         self.vy = 0.0
-        self.radius = radius
+        self.radius = radius  # Logical px
         self.hwnd: int = 0
         self.identity: Tuple[int, int, str] = (0, 0, "")
         self.rel_x: float = 0.0
@@ -61,7 +65,7 @@ class SnowBall:
 
 
 class BuiltSnowman:
-    """A 3-ball stacked snowman built by the user."""
+    """A 3-ball stacked snowman (pos in physical px, radii in logical px)."""
 
     __slots__ = (
         "x",
@@ -90,10 +94,10 @@ class BuiltSnowman:
         rel_x: float,
     ) -> None:
         self.x = x
-        self.y = y  # Bottom contact y
+        self.y = y  # Bottom contact y in physical pixels
         self.vx = 0.0
         self.vy = 0.0
-        self.radii = radii  # (bottom, middle, top)
+        self.radii = radii  # Logical px (bottom, middle, top)
         self.scarf_idx = scarf_idx % len(_SCARF_PALETTE)
         self.hwnd = hwnd
         self.identity = identity
@@ -108,17 +112,16 @@ class BuiltSnowman:
         r0, r1, r2 = self.radii
         return (r0 * 1.85) + (r1 * 1.55) + (r2 * 1.75)
 
-    def contains(self, px: float, py: float) -> bool:
+    def contains(self, px: float, py: float, dpr: float) -> bool:
         r0 = self.radii[0]
-        half_w = max(r0 + 8.0, 18.0)
-        return (
-            abs(px - self.x) <= half_w
-            and (self.y - self.total_height - 8.0) <= py <= (self.y + 8.0)
-        )
+        half_w = max(r0 + GRAB_PAD_LOGICAL, 22.0) * dpr
+        top_phys = self.y - (self.total_height + GRAB_PAD_LOGICAL) * dpr
+        bot_phys = self.y + GRAB_PAD_LOGICAL * dpr
+        return abs(px - self.x) <= half_w and top_phys <= py <= bot_phys
 
 
 class SnowmanBuilder:
-    """Manages mouse scooping, rolling, throwing, stacking, and snowman rendering."""
+    """Shared multi-monitor snowball & snowman manager with per-monitor DPI scaling."""
 
     def __init__(self, seed: int | None = None) -> None:
         self.enabled: bool = True
@@ -132,21 +135,52 @@ class SnowmanBuilder:
         self._vel_vx: float = 0.0
         self._vel_vy: float = 0.0
         self._last_cursor: Tuple[float, float] = (0.0, 0.0)
+        self._last_motion: float = 0.0
 
     @property
     def is_holding(self) -> bool:
         return self._held_ball is not None or self._held_snowman is not None
 
-    def clear_all(self, effects: Optional[EffectSystem] = None) -> None:
-        if effects is not None:
+    @staticmethod
+    def _overlay_for_phys_point(
+        px: float, py: float, overlays: List["OverlayWindow"]
+    ) -> Optional["OverlayWindow"]:
+        for ov in overlays:
+            pl, pt, pr, pb = ov._phys_rect
+            if pl <= px < pr and pt <= py < pb:
+                return ov
+        return overlays[0] if overlays else None
+
+    @staticmethod
+    def _dpr_at(px: float, py: float, overlays: List["OverlayWindow"]) -> float:
+        ov = SnowmanBuilder._overlay_for_phys_point(px, py, overlays)
+        if ov is None:
+            return 1.0
+        return max(1.0, float(ov._screen.devicePixelRatio()))
+
+    @staticmethod
+    def _spawn_puff_phys(
+        px: float, py: float, overlays: List["OverlayWindow"]
+    ) -> None:
+        ov = SnowmanBuilder._overlay_for_phys_point(px, py, overlays)
+        if ov is None:
+            return
+        pl, pt, _pr, _pb = ov._phys_rect
+        dpr = max(1.0, ov._screen.devicePixelRatio())
+        ov._effects.spawn_puff((px - pl) / dpr, (py - pt) / dpr)
+
+    def clear_all(self, overlays: Optional[List["OverlayWindow"]] = None) -> None:
+        if overlays:
             for b in self.balls:
                 for _ in range(4):
-                    effects.spawn_puff(b.x, b.y)
+                    self._spawn_puff_phys(b.x, b.y, overlays)
             for sm in self.snowmen:
+                dpr = self._dpr_at(sm.x, sm.y, overlays)
                 for _ in range(10):
-                    effects.spawn_puff(
-                        sm.x + self._rng.uniform(-10.0, 10.0),
-                        sm.y - self._rng.uniform(4.0, sm.total_height),
+                    self._spawn_puff_phys(
+                        sm.x + self._rng.uniform(-12.0, 12.0) * dpr,
+                        sm.y - self._rng.uniform(4.0, sm.total_height) * dpr,
+                        overlays,
                     )
         self.balls.clear()
         self.snowmen.clear()
@@ -155,71 +189,79 @@ class SnowmanBuilder:
 
     def hit_test_interactive(
         self,
-        cx: float,
-        cy: float,
-        height_map: HeightMapManager,
+        px: float,
+        py: float,
+        ov: "OverlayWindow",
     ) -> bool:
-        """Return True if cursor is over a snowman, snowball, or scoopable snow pile."""
+        """Return True if physical cursor (px, py) is over a snowman, ball, or pile."""
         if not self.enabled:
             return False
         if self.is_holding:
             return True
 
+        dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+
         for sm in reversed(self.snowmen):
-            if sm.contains(cx, cy):
+            if sm.contains(px, py, dpr):
                 return True
 
         for b in reversed(self.balls):
-            if math.hypot(cx - b.x, cy - b.y) <= b.radius + 8.0:
+            if math.hypot(px - b.x, py - b.y) <= (b.radius + GRAB_PAD_LOGICAL) * dpr:
                 return True
 
-        for surf in height_map._draw_surfaces:
-            if cx < surf.left or cx > surf.right:
+        pl, pt, _pr, _pb = ov._phys_rect
+        lx = (px - pl) / dpr
+        ly = (py - pt) / dpr
+        hm = ov._height_map
+
+        for surf in hm._draw_surfaces:
+            if lx < surf.left or lx > surf.right:
                 continue
-            pile = height_map._piles.get(surf.hwnd)
-            if pile is None or not pile.has_snow or not pile.is_x_visible(cx):
+            pile = hm._piles.get(surf.hwnd)
+            if pile is None or not pile.has_snow or not pile.is_x_visible(lx):
                 continue
-            h = pile.height_at(cx)
+            h = pile.height_at(lx)
             if h >= 0.8:
                 surf_y = surf.top_y - h
-                if surf_y - 16.0 <= cy <= surf.top_y + 10.0:
+                if surf_y - 16.0 <= ly <= surf.top_y + 10.0:
                     return True
         return False
 
     def on_mouse_press(
         self,
         button: Qt.MouseButton,
-        cx: float,
-        cy: float,
-        height_map: HeightMapManager,
-        effects: EffectSystem,
+        px: float,
+        py: float,
+        overlays: List["OverlayWindow"],
     ) -> bool:
         if not self.enabled:
             return False
 
-        self._last_cursor = (cx, cy)
+        self._last_cursor = (px, py)
+        self._last_motion = 0.0
         self._vel_vx = 0.0
         self._vel_vy = 0.0
+        dpr = self._dpr_at(px, py, overlays)
 
         if button == Qt.MouseButton.RightButton:
-            # Right-click removes a snowman or snowball
             for idx in range(len(self.snowmen) - 1, -1, -1):
                 sm = self.snowmen[idx]
-                if sm.contains(cx, cy):
+                if sm.contains(px, py, dpr):
                     self.snowmen.pop(idx)
                     for _ in range(10):
-                        effects.spawn_puff(
-                            sm.x + self._rng.uniform(-10.0, 10.0),
-                            sm.y - self._rng.uniform(4.0, sm.total_height),
+                        self._spawn_puff_phys(
+                            sm.x + self._rng.uniform(-12.0, 12.0) * dpr,
+                            sm.y - self._rng.uniform(4.0, sm.total_height) * dpr,
+                            overlays,
                         )
                     return True
             for idx in range(len(self.balls) - 1, -1, -1):
                 b = self.balls[idx]
-                if math.hypot(cx - b.x, cy - b.y) <= b.radius + 8.0:
+                if math.hypot(px - b.x, py - b.y) <= (b.radius + GRAB_PAD_LOGICAL) * dpr:
                     self._detach_children(b)
                     self.balls.pop(idx)
                     for _ in range(5):
-                        effects.spawn_puff(b.x, b.y)
+                        self._spawn_puff_phys(b.x, b.y, overlays)
                     return True
             return False
 
@@ -228,56 +270,65 @@ class SnowmanBuilder:
 
         # 1. Grab existing snowman
         for sm in reversed(self.snowmen):
-            if sm.contains(cx, cy):
+            if sm.contains(px, py, dpr):
                 sm.held = True
                 sm.resting = False
                 self._held_snowman = sm
-                self._drag_offset = (sm.x - cx, sm.y - cy)
+                self._drag_offset = (sm.x - px, sm.y - py)
                 return True
 
         # 2. Grab existing snowball
         for b in reversed(self.balls):
-            if math.hypot(cx - b.x, cy - b.y) <= b.radius + 8.0:
+            if math.hypot(px - b.x, py - b.y) <= (b.radius + GRAB_PAD_LOGICAL) * dpr:
                 self._detach_children(b)
                 b.held = True
                 b.resting = False
                 b.stack_parent = None
                 self._held_ball = b
-                self._drag_offset = (b.x - cx, b.y - cy)
+                self._drag_offset = (b.x - px, b.y - py)
                 return True
 
-        # 3. Scoop a new snowball from a snow pile
-        for surf in height_map._draw_surfaces:
-            if cx < surf.left or cx > surf.right:
+        # 3. Scoop a new snowball from the overlay under (px, py)
+        ov = self._overlay_for_phys_point(px, py, overlays)
+        if ov is None:
+            return False
+        pl, pt, _pr, _pb = ov._phys_rect
+        dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+        lx = (px - pl) / dpr
+        ly = (py - pt) / dpr
+        hm = ov._height_map
+
+        for surf in hm._draw_surfaces:
+            if lx < surf.left or lx > surf.right:
                 continue
-            pile = height_map._piles.get(surf.hwnd)
-            if pile is None or not pile.has_snow or not pile.is_x_visible(cx):
+            pile = hm._piles.get(surf.hwnd)
+            if pile is None or not pile.has_snow or not pile.is_x_visible(lx):
                 continue
-            h = pile.height_at(cx)
+            h = pile.height_at(lx)
             if h >= 0.8:
                 surf_y = surf.top_y - h
-                if surf_y - 16.0 <= cy <= surf.top_y + 10.0:
-                    pile.melt_at(cx, 18.0, 28.0, 0.22)
+                if surf_y - 16.0 <= ly <= surf.top_y + 10.0:
+                    pile.melt_at(lx, 18.0, 28.0, 0.22)
                     if not pile.has_snow:
-                        height_map._refresh_draw_surfaces()
-                    ball = SnowBall(cx, min(cy, surf_y - 3.0), MIN_BALL_RADIUS)
+                        hm._refresh_draw_surfaces()
+                    phys_surf_y = pt + surf_y * dpr
+                    ball = SnowBall(px, min(py, phys_surf_y - 3.0 * dpr), MIN_BALL_RADIUS)
                     ball.held = True
-                    self._add_ball(ball, effects)
+                    self._add_ball(ball, overlays)
                     self._held_ball = ball
                     self._drag_offset = (0.0, 0.0)
-                    effects.spawn_puff(cx, surf_y)
+                    ov._effects.spawn_puff(lx, surf_y)
                     return True
 
         return False
 
-    def _add_ball(self, ball: SnowBall, effects: EffectSystem) -> None:
+    def _add_ball(self, ball: SnowBall, overlays: List["OverlayWindow"]) -> None:
         while len(self.balls) >= MAX_LOOSE_BALLS:
-            # Remove oldest non-held ball
             for idx, b in enumerate(self.balls):
                 if not b.held:
                     self._detach_children(b)
                     self.balls.pop(idx)
-                    effects.spawn_puff(b.x, b.y)
+                    self._spawn_puff_phys(b.x, b.y, overlays)
                     break
             else:
                 break
@@ -291,56 +342,71 @@ class SnowmanBuilder:
 
     def on_mouse_move(
         self,
-        cx: float,
-        cy: float,
+        px: float,
+        py: float,
         dt: float,
-        height_map: HeightMapManager,
+        overlays: List["OverlayWindow"],
     ) -> None:
         if not self.is_holding:
             return
 
-        dx = cx - self._last_cursor[0]
-        dy = cy - self._last_cursor[1]
-        self._last_cursor = (cx, cy)
+        dx = px - self._last_cursor[0]
+        dy = py - self._last_cursor[1]
+        self._last_cursor = (px, py)
+        self._last_motion = time.perf_counter()
 
+        dpr = self._dpr_at(px, py, overlays)
+        max_throw_phys = MAX_THROW_SPEED * dpr
         safe_dt = max(0.008, dt)
-        inst_vx = max(-900.0, min(900.0, dx / safe_dt))
-        inst_vy = max(-900.0, min(900.0, dy / safe_dt))
+        inst_vx = max(-max_throw_phys, min(max_throw_phys, dx / safe_dt))
+        inst_vy = max(-max_throw_phys, min(max_throw_phys, dy / safe_dt))
         self._vel_vx = self._vel_vx * 0.55 + inst_vx * 0.45
         self._vel_vy = self._vel_vy * 0.55 + inst_vy * 0.45
 
         if self._held_ball is not None:
             b = self._held_ball
-            b.x = cx + self._drag_offset[0]
-            b.y = cy + self._drag_offset[1]
+            b.x = px + self._drag_offset[0]
+            b.y = py + self._drag_offset[1]
 
-            # Roll along a snow pile to grow bigger!
-            if abs(dx) > 0.6 and b.radius < MAX_BALL_RADIUS:
-                for surf in height_map._draw_surfaces:
-                    if b.x < surf.left or b.x > surf.right:
-                        continue
-                    pile = height_map._piles.get(surf.hwnd)
-                    if pile is None or not pile.has_snow or not pile.is_x_visible(b.x):
-                        continue
-                    h = pile.height_at(b.x)
-                    if h > 0.3:
-                        surf_y = surf.top_y - h
-                        if abs(b.y - surf_y) <= b.radius + 18.0:
-                            melted, _, _ = pile.melt_at(b.x, 14.0, 22.0, min(0.05, abs(dx) * 0.003))
-                            if melted > 0.0:
-                                b.radius = min(MAX_BALL_RADIUS, b.radius + melted * 0.14)
-                                if not pile.has_snow:
-                                    height_map._refresh_draw_surfaces()
-                            break
+            ov = self._overlay_for_phys_point(b.x, b.y, overlays)
+            if ov is not None:
+                pl, pt, _pr, _pb = ov._phys_rect
+                ov_dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+                dx_log = abs(dx) / ov_dpr
+                if dx_log > 0.8 and b.radius < MAX_BALL_RADIUS:
+                    lx = (b.x - pl) / ov_dpr
+                    ly = (b.y - pt) / ov_dpr
+                    hm = ov._height_map
+                    for surf in hm._draw_surfaces:
+                        if lx < surf.left or lx > surf.right:
+                            continue
+                        pile = hm._piles.get(surf.hwnd)
+                        if pile is None or not pile.has_snow or not pile.is_x_visible(lx):
+                            continue
+                        h = pile.height_at(lx)
+                        if h > 0.3:
+                            surf_y = surf.top_y - h
+                            if abs(ly - surf_y) <= b.radius + 18.0:
+                                melted, _, _ = pile.melt_at(
+                                    lx, 14.0, 22.0, min(0.05, dx_log * 0.0025)
+                                )
+                                if melted > 0.0:
+                                    b.radius = min(MAX_BALL_RADIUS, b.radius + melted * 0.14)
+                                    if not pile.has_snow:
+                                        hm._refresh_draw_surfaces()
+                                break
 
         elif self._held_snowman is not None:
             sm = self._held_snowman
-            sm.x = cx + self._drag_offset[0]
-            sm.y = cy + self._drag_offset[1]
+            sm.x = px + self._drag_offset[0]
+            sm.y = py + self._drag_offset[1]
 
     def on_mouse_release(self, button: Qt.MouseButton) -> None:
         if button != Qt.MouseButton.LeftButton:
             return
+        if time.perf_counter() - self._last_motion > 0.08:
+            self._vel_vx = 0.0
+            self._vel_vy = 0.0
         if self._held_ball is not None:
             b = self._held_ball
             b.held = False
@@ -356,31 +422,41 @@ class SnowmanBuilder:
 
     def _find_surface_below(
         self,
-        x: float,
-        prev_y: float,
-        new_y: float,
-        surfaces: List[Surface],
-        height_map: HeightMapManager,
-    ) -> Optional[Tuple[Surface, float]]:
-        best: Optional[Tuple[Surface, float]] = None
-        for s in surfaces:
-            if x < s.left or x > s.right:
+        px: float,
+        prev_py: float,
+        new_py: float,
+        overlays: List["OverlayWindow"],
+    ) -> Optional[Tuple["OverlayWindow", "Surface", float, float]]:
+        best: Optional[Tuple["OverlayWindow", "Surface", float, float]] = None
+        for ov in overlays:
+            pl, pt, pr, pb = ov._phys_rect
+            if not (pl <= px < pr):
                 continue
-            visible = any(sl <= x <= sr for sl, sr in s.visible_segments)
-            if not visible:
-                continue
-            pile = height_map._piles.get(s.hwnd)
-            surf_y = s.top_y - (pile.height_at(x) if pile is not None else 0.0)
-            if prev_y - 6.0 <= surf_y <= new_y + 6.0:
-                if best is None or surf_y < best[1]:
-                    best = (s, surf_y)
+            dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+            lx = (px - pl) / dpr
+            hm = ov._height_map
+            for s in hm.surfaces:
+                if lx < s.left or lx > s.right:
+                    continue
+                if not any(sl <= lx <= sr for sl, sr in s.visible_segments):
+                    continue
+                pile = hm._piles.get(s.hwnd)
+                surf_y_phys = pt + (s.top_y - (pile.height_at(lx) if pile is not None else 0.0)) * dpr
+                if prev_py - 8.0 * dpr <= surf_y_phys <= new_py + 8.0 * dpr:
+                    if best is None or surf_y_phys < best[2]:
+                        best = (ov, s, surf_y_phys, dpr)
         return best
 
-    def _try_stack_on_ball(self, b: SnowBall, effects: EffectSystem) -> bool:
+    def _try_stack_on_ball(
+        self, b: SnowBall, dpr: float, overlays: List["OverlayWindow"]
+    ) -> bool:
+        b_r_phys = b.radius * dpr
         for other in self.balls:
             if other is b or other.held or not other.resting:
                 continue
-            # Ensure we don't exceed 3-ball stack
+            if any(c.stack_parent is other for c in self.balls):
+                continue
+
             depth = 1
             cur = other
             while cur.stack_parent is not None:
@@ -391,9 +467,14 @@ class SnowmanBuilder:
             if depth >= 3:
                 continue
 
-            if abs(b.x - other.x) <= max(10.0, other.radius * 0.85):
-                target_y = other.y - other.radius - b.radius * 0.82
-                if abs((b.y + b.radius) - (other.y - other.radius)) <= 14.0 and b.vy >= -40.0:
+            o_r_phys = other.radius * dpr
+            if abs(b.x - other.x) <= max(12.0 * dpr, o_r_phys * 0.85):
+                target_y = other.y - o_r_phys - b_r_phys * 0.82
+                if (
+                    b.y < other.y
+                    and b.y + b_r_phys >= other.y - o_r_phys - 16.0 * dpr
+                    and b.vy >= -45.0 * dpr
+                ):
                     b.x = other.x
                     b.y = target_y
                     b.vx = 0.0
@@ -403,30 +484,30 @@ class SnowmanBuilder:
                     b.hwnd = other.hwnd
                     b.identity = other.identity
                     b.rel_x = other.rel_x
-                    effects.spawn_puff(b.x, b.y + b.radius)
-                    self._check_snowman_formation(b, effects)
+                    self._spawn_puff_phys(b.x, b.y + b_r_phys, overlays)
+                    self._check_snowman_formation(b, dpr, overlays)
                     return True
         return False
 
-    def _check_snowman_formation(self, top_ball: SnowBall, effects: EffectSystem) -> None:
+    def _check_snowman_formation(
+        self, top_ball: SnowBall, dpr: float, overlays: List["OverlayWindow"]
+    ) -> None:
         mid_ball = top_ball.stack_parent
         if mid_ball is None:
             return
         bot_ball = mid_ball.stack_parent
         if bot_ball is None:
             return
-
-        # Sort radii largest-at-bottom so any 3-ball stack with largest base (or close) forms a cute snowman
-        r_sorted = sorted([bot_ball.radius, mid_ball.radius, top_ball.radius], reverse=True)
         if bot_ball.radius < mid_ball.radius * 0.85:
             return
 
+        r_sorted = sorted([bot_ball.radius, mid_ball.radius, top_ball.radius], reverse=True)
         radii = (
             max(10.0, r_sorted[0]),
             max(8.0, min(r_sorted[0] * 0.86, r_sorted[1])),
             max(6.5, min(r_sorted[1] * 0.85, r_sorted[2])),
         )
-        base_y = bot_ball.y + bot_ball.radius
+        base_y = bot_ball.y + bot_ball.radius * dpr
         sm = BuiltSnowman(
             x=bot_ball.x,
             y=base_y,
@@ -436,7 +517,6 @@ class SnowmanBuilder:
             identity=bot_ball.identity,
             rel_x=bot_ball.rel_x,
         )
-        # Remove the 3 balls and add the snowman
         for b in (bot_ball, mid_ball, top_ball):
             if b in self.balls:
                 self.balls.remove(b)
@@ -444,31 +524,37 @@ class SnowmanBuilder:
             self.snowmen.pop(0)
         self.snowmen.append(sm)
         for _ in range(12):
-            effects.spawn_puff(
-                sm.x + self._rng.uniform(-12.0, 12.0),
-                sm.y - self._rng.uniform(4.0, sm.total_height),
+            self._spawn_puff_phys(
+                sm.x + self._rng.uniform(-12.0, 12.0) * dpr,
+                sm.y - self._rng.uniform(4.0, sm.total_height) * dpr,
+                overlays,
             )
 
-    def update(
-        self,
-        dt: float,
-        surfaces: List[Surface],
-        height_map: HeightMapManager,
-        effects: EffectSystem,
-        screen_w: float,
-        screen_h: float,
-    ) -> None:
-        if not self.enabled or dt <= 0.0:
+    def update(self, dt: float, overlays: List["OverlayWindow"]) -> None:
+        if not self.enabled or dt <= 0.0 or not overlays:
             return
 
-        surf_map = {s.hwnd: s for s in surfaces}
+        min_vx = min(ov._phys_rect[0] for ov in overlays)
+        max_vx = max(ov._phys_rect[2] for ov in overlays)
+        max_vy = max(ov._phys_rect[3] for ov in overlays)
 
-        # Update snowballs
+        surf_lookup = {}
+        for ov in overlays:
+            pl, pt, _pr, _pb = ov._phys_rect
+            dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+            for s in ov._height_map.surfaces:
+                surf_lookup.setdefault(s.hwnd, []).append((ov, s, pl, pt, dpr))
+
         alive_balls: List[SnowBall] = []
-        for b in self.balls:
+        for b in list(self.balls):
+            if b not in self.balls:
+                continue
             if b.held:
                 alive_balls.append(b)
                 continue
+
+            dpr = self._dpr_at(b.x, b.y, overlays)
+            b_r_phys = b.radius * dpr
 
             if b.resting:
                 if b.stack_parent is not None:
@@ -478,74 +564,74 @@ class SnowmanBuilder:
                         b.resting = False
                     else:
                         b.x = p.x
-                        b.y = p.y - p.radius - b.radius * 0.82
+                        b.y = p.y - (p.radius + b.radius * 0.82) * dpr
                         b.hwnd = p.hwnd
                         b.identity = p.identity
                         b.rel_x = p.rel_x
                         alive_balls.append(b)
                         continue
                 else:
-                    s = surf_map.get(b.hwnd)
-                    if s is None or s.identity != b.identity:
-                        b.resting = False
-                    else:
-                        new_x = s.left + b.rel_x
-                        visible = any(sl <= new_x <= sr for sl, sr in s.visible_segments)
-                        if not visible:
-                            b.resting = False
-                        else:
-                            b.x = new_x
-                            pile = height_map._piles.get(s.hwnd)
-                            surf_y = s.top_y - (pile.height_at(b.x) if pile is not None else 0.0)
-                            b.y = surf_y - b.radius * 0.85
-                            alive_balls.append(b)
-                            continue
+                    entries = surf_lookup.get(b.hwnd)
+                    attached = False
+                    if entries:
+                        for ov, s, pl, pt, ov_dpr in entries:
+                            if s.identity != b.identity:
+                                continue
+                            new_px = pl + (s.left + b.rel_x) * ov_dpr
+                            lx = (new_px - pl) / ov_dpr
+                            if any(sl <= lx <= sr for sl, sr in s.visible_segments):
+                                pile = ov._height_map._piles.get(s.hwnd)
+                                surf_y_phys = pt + (s.top_y - (pile.height_at(lx) if pile is not None else 0.0)) * ov_dpr
+                                b.x = new_px
+                                b.y = surf_y_phys - b.radius * 0.85 * ov_dpr
+                                attached = True
+                                break
+                    if attached:
+                        alive_balls.append(b)
+                        continue
+                    b.resting = False
 
-            # Falling / thrown snowball
-            prev_bot = b.y + b.radius
-            b.vy += 540.0 * dt
+            prev_bot = b.y + b_r_phys
+            b.vy += (GRAVITY_LOGICAL * dpr) * dt
             b.x += b.vx * dt
             b.y += b.vy * dt
             b.vx *= max(0.0, 1.0 - 0.6 * dt)
 
-            if b.y - b.radius > screen_h + 40.0 or b.x < -80.0 or b.x > screen_w + 80.0:
+            if b.y - b_r_phys > max_vy + 60.0 * dpr or b.x < min_vx - 100.0 * dpr or b.x > max_vx + 100.0 * dpr:
                 continue
 
-            if self._try_stack_on_ball(b, effects):
-                # _check_snowman_formation may have merged it
+            if self._try_stack_on_ball(b, dpr, overlays):
                 if b in self.balls:
                     alive_balls.append(b)
                 continue
 
-            new_bot = b.y + b.radius
-            prev_check = min(prev_bot, b.y - b.radius) if b.vy < 140.0 else prev_bot
-            hit = self._find_surface_below(
-                b.x, prev_check, new_bot, surfaces, height_map
-            )
+            new_bot = b.y + b_r_phys
+            prev_check = min(prev_bot, b.y - b_r_phys) if b.vy < 170.0 * dpr else prev_bot
+            hit = self._find_surface_below(b.x, prev_check, new_bot, overlays)
             if hit is not None and b.vy >= 0.0:
-                s, surf_y = hit
-                if b.vy > HARD_IMPACT_SPEED:
+                ov, s, surf_y_phys, ov_dpr = hit
+                if b.vy > HARD_IMPACT_SPEED * ov_dpr:
                     for _ in range(8):
-                        effects.spawn_puff(
-                            b.x + self._rng.uniform(-6.0, 6.0),
-                            surf_y - self._rng.uniform(0.0, 6.0),
+                        self._spawn_puff_phys(
+                            b.x + self._rng.uniform(-8.0, 8.0) * ov_dpr,
+                            surf_y_phys - self._rng.uniform(0.0, 8.0) * ov_dpr,
+                            overlays,
                         )
                     continue
-                b.y = surf_y - b.radius * 0.85
+                pl = ov._phys_rect[0]
+                b.y = surf_y_phys - b.radius * 0.85 * ov_dpr
                 b.vy = 0.0
                 b.vx = 0.0
                 b.resting = True
                 b.hwnd = s.hwnd
                 b.identity = s.identity
-                b.rel_x = b.x - s.left
-                effects.spawn_puff(b.x, surf_y)
+                b.rel_x = (b.x - pl) / ov_dpr - s.left
+                self._spawn_puff_phys(b.x, surf_y_phys, overlays)
 
             alive_balls.append(b)
 
-        # Keep any newly formed or still-valid balls (avoid duplicating merged ones)
         self.balls = [b for b in alive_balls if b in self.balls]
 
-        # Update built snowmen
         alive_men: List[BuiltSnowman] = []
         for sm in self.snowmen:
             sm.anim_t += dt
@@ -556,85 +642,99 @@ class SnowmanBuilder:
                 alive_men.append(sm)
                 continue
 
+            dpr = self._dpr_at(sm.x, sm.y, overlays)
+
             if sm.resting:
-                s = surf_map.get(sm.hwnd)
-                if s is None or s.identity != sm.identity:
-                    sm.resting = False
-                else:
-                    new_x = s.left + sm.rel_x
-                    visible = any(sl <= new_x <= sr for sl, sr in s.visible_segments)
-                    if not visible:
-                        sm.resting = False
-                    else:
-                        sm.x = new_x
-                        pile = height_map._piles.get(s.hwnd)
-                        sm.y = s.top_y - (pile.height_at(sm.x) if pile is not None else 0.0)
-                        alive_men.append(sm)
-                        continue
+                entries = surf_lookup.get(sm.hwnd)
+                attached = False
+                if entries:
+                    for ov, s, pl, pt, ov_dpr in entries:
+                        if s.identity != sm.identity:
+                            continue
+                        new_px = pl + (s.left + sm.rel_x) * ov_dpr
+                        lx = (new_px - pl) / ov_dpr
+                        if any(sl <= lx <= sr for sl, sr in s.visible_segments):
+                            pile = ov._height_map._piles.get(s.hwnd)
+                            surf_y_phys = pt + (s.top_y - (pile.height_at(lx) if pile is not None else 0.0)) * ov_dpr
+                            sm.x = new_px
+                            sm.y = surf_y_phys
+                            attached = True
+                            break
+                if attached:
+                    alive_men.append(sm)
+                    continue
+                sm.resting = False
 
             prev_y = sm.y
-            sm.vy += 540.0 * dt
+            sm.vy += (GRAVITY_LOGICAL * dpr) * dt
             sm.x += sm.vx * dt
             sm.y += sm.vy * dt
             sm.vx *= max(0.0, 1.0 - 1.2 * dt)
 
-            if sm.y > screen_h + 60.0 or sm.x < -80.0 or sm.x > screen_w + 80.0:
+            if sm.y > max_vy + 80.0 * dpr or sm.x < min_vx - 100.0 * dpr or sm.x > max_vx + 100.0 * dpr:
                 continue
 
-            hit = self._find_surface_below(sm.x, prev_y, sm.y, surfaces, height_map)
+            hit = self._find_surface_below(sm.x, prev_y, sm.y, overlays)
             if hit is not None and sm.vy >= 0.0:
-                s, surf_y = hit
-                sm.y = surf_y
+                ov, s, surf_y_phys, ov_dpr = hit
+                pl = ov._phys_rect[0]
+                sm.y = surf_y_phys
                 sm.vy = 0.0
                 sm.vx = 0.0
                 sm.resting = True
                 sm.hwnd = s.hwnd
                 sm.identity = s.identity
-                sm.rel_x = sm.x - s.left
-                effects.spawn_puff(sm.x - 5.0, surf_y)
-                effects.spawn_puff(sm.x + 5.0, surf_y)
+                sm.rel_x = (sm.x - pl) / ov_dpr - s.left
+                self._spawn_puff_phys(sm.x - 6.0 * ov_dpr, surf_y_phys, overlays)
+                self._spawn_puff_phys(sm.x + 6.0 * ov_dpr, surf_y_phys, overlays)
 
             alive_men.append(sm)
         self.snowmen = alive_men
 
-    def draw(self, painter: QPainter) -> None:
-        if not self.enabled:
+    def draw_for_overlay(self, painter: QPainter, ov: "OverlayWindow") -> None:
+        if not self.enabled or (not self.balls and not self.snowmen):
             return
 
-        # Draw loose & stacked snowballs
+        pl, pt, pr, pb = ov._phys_rect
+        dpr = max(1.0, float(ov._screen.devicePixelRatio()))
+        inv_dpr = 1.0 / dpr
+
+        # Draw directly in ov's local logical coords so logical sizes match 100%/125%/150% DPI
         for b in self.balls:
             r = b.radius
-            grad = QRadialGradient(b.x - r * 0.28, b.y - r * 0.28, r * 1.35)
+            lx = (b.x - pl) * inv_dpr
+            ly = (b.y - pt) * inv_dpr
+            r_phys = r * dpr
+            if b.x + r_phys < pl - 20.0 or b.x - r_phys > pr + 20.0 or b.y + r_phys < pt - 20.0 or b.y - r_phys > pb + 20.0:
+                continue
+            grad = QRadialGradient(lx - r * 0.28, ly - r * 0.28, r * 1.35)
             grad.setColorAt(0.0, QColor(255, 255, 255))
             grad.setColorAt(0.65, QColor(238, 245, 254))
             grad.setColorAt(1.0, QColor(202, 218, 240))
             painter.setPen(QPen(QColor(175, 198, 224, 150), 0.9))
             painter.setBrush(grad)
-            painter.drawEllipse(QPointF(b.x, b.y), r, r * 0.94)
+            painter.drawEllipse(QPointF(lx, ly), r, r * 0.94)
 
-        # Draw built snowmen
         for sm in self.snowmen:
-            self._draw_snowman(painter, sm)
+            if sm.x < pl - 60.0 * dpr or sm.x > pr + 60.0 * dpr or sm.y < pt - 20.0 * dpr or sm.y - sm.total_height * dpr > pb + 20.0 * dpr:
+                continue
+            lx = (sm.x - pl) * inv_dpr
+            ly = (sm.y - pt) * inv_dpr
+            self._draw_snowman(painter, sm, lx, ly)
 
-    def _draw_snowman(self, painter: QPainter, sm: BuiltSnowman) -> None:
+    def _draw_snowman(self, painter: QPainter, sm: BuiltSnowman, lx: float, ly: float) -> None:
         r0, r1, r2 = sm.radii
-        # Pop animation curve (overshoots slightly then settles)
         t = sm.pop_t
-        if t < 1.0:
-            pop = 1.0 + 0.16 * math.sin(t * math.pi)
-        else:
-            pop = 1.0
+        pop = (1.0 + 0.16 * math.sin(t * math.pi)) if t < 1.0 else 1.0
 
         painter.save()
-        painter.translate(sm.x, sm.y)
+        painter.translate(lx, ly)
         painter.scale(pop, pop)
 
-        # Contact shadow
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(40, 68, 108, 80))
         painter.drawEllipse(QPointF(0.0, 0.0), r0 * 1.05, 3.8)
 
-        # Three stacked snowballs
         c0_y = -r0 * 0.9
         c1_y = c0_y - r0 * 0.8 - r1 * 0.72
         c2_y = c1_y - r1 * 0.75 - r2 * 0.72
@@ -648,13 +748,11 @@ class SnowmanBuilder:
             painter.setBrush(grad)
             painter.drawEllipse(QPointF(0.0, cy), r, r * 0.94)
 
-        # Stick arms on middle ball
         arm_pen = QPen(QColor(108, 68, 34), 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         painter.setPen(arm_pen)
         painter.drawLine(QPointF(-r1 * 0.8, c1_y), QPointF(-r1 * 1.85, c1_y - r1 * 0.45))
         painter.drawLine(QPointF(r1 * 0.8, c1_y), QPointF(r1 * 1.85, c1_y - r1 * 0.45))
 
-        # Festive scarf around neck
         sc_main, sc_dark = _SCARF_PALETTE[sm.scarf_idx]
         neck_y = (c1_y - r1 * 0.65 + c2_y + r2 * 0.65) * 0.5
         painter.setPen(QPen(sc_dark, 0.8))
@@ -671,13 +769,11 @@ class SnowmanBuilder:
         )
         painter.drawPolygon(tail)
 
-        # Coal eyes
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(28, 32, 40))
         painter.drawEllipse(QPointF(-r2 * 0.34, c2_y - r2 * 0.18), 1.5, 1.5)
         painter.drawEllipse(QPointF(r2 * 0.34, c2_y - r2 * 0.18), 1.5, 1.5)
 
-        # Carrot nose
         painter.setBrush(QColor(242, 122, 28))
         nose = QPolygonF(
             [

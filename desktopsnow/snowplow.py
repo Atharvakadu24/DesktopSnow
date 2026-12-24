@@ -475,11 +475,14 @@ class SnowplowCoordinator:
 
             # Raise blade slightly over user-built snowballs/snowmen so they are never destroyed
             blade_front = self.x + self.BLADE_OFFSET_X
+            pl = ov._phys_rect[0]
+            dpr = max(1.0, ov._screen.devicePixelRatio())
+            blade_front_phys = pl + blade_front * dpr
             near_user_build = any(
-                b.hwnd == surf.hwnd and abs(b.x - blade_front) < 28.0
+                b.hwnd == surf.hwnd and abs(b.x - blade_front_phys) < 28.0 * dpr
                 for b in ov._builder.balls
             ) or any(
-                sm.hwnd == surf.hwnd and abs(sm.x - blade_front) < 34.0
+                sm.hwnd == surf.hwnd and abs(sm.x - blade_front_phys) < 34.0 * dpr
                 for sm in ov._builder.snowmen
             )
             if near_user_build:

@@ -78,8 +78,8 @@ class FlakeSpriteBank:
     """
 
     # Logical diameters (px) grouped by depth layer:
-    # 0..2 = far (1.0-2.0 px), 3..4 = mid (2.4-3.0 px), 5..6 = near (3.6-4.2 px)
-    DIAMETERS: Tuple[float, ...] = (1.1, 1.5, 1.9, 2.4, 3.0, 3.6, 4.2)
+    # 0..2 = far (1.0-2.0 px), 3..4 = mid (2.5-3.2 px), 5..6 = near (4.0-4.7 px)
+    DIAMETERS: Tuple[float, ...] = (1.1, 1.5, 1.9, 2.5, 3.2, 4.0, 4.7)
     LAYER_SIZE_INDICES: Dict[str, Tuple[int, ...]] = {
         "far": (0, 1, 2),
         "mid": (3, 4),
