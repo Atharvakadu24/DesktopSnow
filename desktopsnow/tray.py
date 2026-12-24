@@ -169,6 +169,11 @@ class TrayController:
         plow_act.triggered.connect(self._toggle_plow)
         menu.addAction(plow_act)
 
+        build_act = QAction("Build Snowmen", menu, checkable=True)
+        build_act.setChecked(self._settings.build_snowmen)
+        build_act.triggered.connect(self._toggle_build_snowmen)
+        menu.addAction(build_act)
+
         call_plow_act = QAction("Call Snowplow Now", menu)
         call_plow_act.triggered.connect(self._on_call_plow)
         menu.addAction(call_plow_act)
@@ -235,6 +240,10 @@ class TrayController:
 
     def _toggle_plow(self, checked: bool) -> None:
         self._settings.plow_enabled = checked
+        self._on_settings_changed(self._settings)
+
+    def _toggle_build_snowmen(self, checked: bool) -> None:
+        self._settings.build_snowmen = checked
         self._on_settings_changed(self._settings)
 
     def _toggle_autostart(self, checked: bool) -> None:

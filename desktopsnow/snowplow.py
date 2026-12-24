@@ -473,8 +473,17 @@ class SnowplowCoordinator:
             ov._golems.destroy_in_plow(self.x + 56.0, self.y, eff, radius=34.0)
             ov._golems.scare_from_point(self.x + 95.0, self.y - 20.0, radius=70.0)
 
-            # Scrape pile columns under & just ahead of the blade
+            # Raise blade slightly over user-built snowballs/snowmen so they are never destroyed
             blade_front = self.x + self.BLADE_OFFSET_X
+            near_user_build = any(
+                b.hwnd == surf.hwnd and abs(b.x - blade_front) < 28.0
+                for b in ov._builder.balls
+            ) or any(
+                sm.hwnd == surf.hwnd and abs(sm.x - blade_front) < 34.0
+                for sm in ov._builder.snowmen
+            )
+            if near_user_build:
+                self.blade_raise = 10.0
             pile = hm._piles.get(surf.hwnd)
             scraped_this_frame = 0.0
             if pile is not None and pile.has_snow:

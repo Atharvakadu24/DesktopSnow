@@ -199,6 +199,7 @@ class DesktopSnowApp:
         overlay.set_pause_in_fullscreen(self._settings.pause_in_fullscreen)
         overlay.set_sleigh_enabled(self._settings.sleigh_enabled)
         overlay.set_hide_from_screenshots(self._settings.hide_from_screenshots)
+        overlay.set_build_snowmen(self._settings.build_snowmen)
         overlay.set_golem_config(
             self._settings.golem_count, self._settings.golems_enabled
         )

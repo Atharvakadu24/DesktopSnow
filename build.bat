@@ -18,10 +18,10 @@ echo Generating snowflake.ico...
 ".venv\Scripts\python.exe" packaging\generate_icon.py || exit /b 1
 
 echo Building onefile DesktopSnow.exe...
-".venv\Scripts\pyinstaller.exe" --clean --noconfirm --distpath dist --workpath build packaging\DesktopSnow.spec || exit /b 1
+".venv\Scripts\python.exe" -m PyInstaller --clean --noconfirm --distpath dist --workpath build packaging\DesktopSnow.spec || exit /b 1
 
 echo Building onedir DesktopSnow_dir\DesktopSnow.exe...
-".venv\Scripts\pyinstaller.exe" --clean --noconfirm --distpath dist --workpath build packaging\DesktopSnow_onedir.spec || exit /b 1
+".venv\Scripts\python.exe" -m PyInstaller --clean --noconfirm --distpath dist --workpath build packaging\DesktopSnow_onedir.spec || exit /b 1
 
 echo.
 echo Build complete:

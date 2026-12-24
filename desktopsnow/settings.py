@@ -67,6 +67,7 @@ class AppSettings:
     sleigh_enabled: bool = True
     plow_enabled: bool = True
     hide_from_screenshots: bool = False
+    build_snowmen: bool = True
 
     def normalized(self) -> "AppSettings":
         intensity = str(self.snow_intensity).lower()
@@ -84,6 +85,7 @@ class AppSettings:
             sleigh_enabled=bool(self.sleigh_enabled),
             plow_enabled=bool(self.plow_enabled),
             hide_from_screenshots=bool(self.hide_from_screenshots),
+            build_snowmen=bool(self.build_snowmen),
         )
 
 
@@ -120,6 +122,7 @@ def load_settings(path: Path | None = None) -> AppSettings:
             sleigh_enabled=_coerce_bool(raw.get("sleigh_enabled"), defaults.sleigh_enabled),
             plow_enabled=_coerce_bool(raw.get("plow_enabled"), defaults.plow_enabled),
             hide_from_screenshots=_coerce_bool(raw.get("hide_from_screenshots"), defaults.hide_from_screenshots),
+            build_snowmen=_coerce_bool(raw.get("build_snowmen"), defaults.build_snowmen),
         ).normalized()
     except Exception:
         try:

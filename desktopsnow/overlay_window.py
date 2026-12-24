@@ -18,6 +18,7 @@ from .golem import GolemManager
 from .height_map import HeightMapManager
 from .logging_setup import SubsystemGuard
 from .snow_system import FlakeSpriteBank, SnowIntensity, SnowSystem
+from .snowman_builder import SnowmanBuilder
 from .window_tracker import WindowTracker, get_monitor_physical_rects
 
 if TYPE_CHECKING:
@@ -114,6 +115,17 @@ def verify_win32_overlay_styles(hwnd_int: int) -> bool:
     return bool((ex & req) == req and not (ex & WS_EX_APPWINDOW))
 
 
+def set_win32_click_through(hwnd_int: int, click_through: bool) -> None:
+    """Toggle WS_EX_TRANSPARENT without stealing focus or recreating the HWND."""
+    if sys.platform != "win32" or not hwnd_int:
+        return
+    hwnd = wintypes.HWND(hwnd_int)
+    ex = _GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+    new_ex = (ex | WS_EX_TRANSPARENT) if click_through else (ex & ~WS_EX_TRANSPARENT)
+    if new_ex != ex:
+        _SetWindowLongPtrW(hwnd, GWL_EXSTYLE, new_ex)
+
+
 class OverlayWindow(QWidget):
     """Frameless, transparent, click-through overlay bound to a single QScreen."""
 
@@ -186,6 +198,10 @@ class OverlayWindow(QWidget):
         self._fade_alpha: float = 0.0
         self._fading_out: bool = False
         self._golems = GolemManager(dpr=screen.devicePixelRatio())
+        self._builder = SnowmanBuilder()
+        self._is_click_through: bool = True
+        self._melt_hover_time: float = 0.0
+        self._last_move_time: float = time.perf_counter()
         self._snow = SnowSystem(
             width=geo.width(),
             height=geo.height(),
@@ -251,6 +267,11 @@ class OverlayWindow(QWidget):
             return
         self._paused = should_pause
         if should_pause:
+            if not self._is_click_through:
+                self._set_click_through(True)
+            if self._builder.is_holding:
+                self._builder.on_mouse_release(Qt.MouseButton.LeftButton)
+                self.releaseMouse()
             self._timer.stop()
             if self._fullscreen_paused and not (self._user_paused or self._session_paused):
                 self.hide()
@@ -310,8 +331,21 @@ class OverlayWindow(QWidget):
     def start_fade_out(self) -> None:
         self._fading_out = True
 
+    def set_build_snowmen(self, enabled: bool) -> None:
+        self._builder.enabled = bool(enabled)
+        if not self._builder.enabled and not self._is_click_through:
+            self._set_click_through(True)
+
+    def _set_click_through(self, click_through: bool) -> None:
+        if self._is_click_through == click_through:
+            return
+        self._is_click_through = click_through
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, click_through)
+        set_win32_click_through(self._own_hwnd, click_through)
+
     def clear_all_snow(self) -> None:
         self._height_map.clear_all_snow(self._effects)
+        self._builder.clear_all(self._effects)
         self.update()
 
     def update_sprite_bank(self, sprite_bank: FlakeSpriteBank) -> None:
@@ -388,27 +422,55 @@ class OverlayWindow(QWidget):
         local_cy = (cy_phys - mon_top) / dpr
         w_log = (pr - pl) / dpr
         h_log = (pb - mon_top) / dpr
-        if (
-            self._melt_enabled
-            and -40.0 <= local_cx <= w_log + 40.0
-            and -40.0 <= local_cy <= h_log + 40.0
-        ):
-            try:
-                melted_pile = self._height_map.apply_hover_melt(
-                    local_cx, local_cy, dt, self._effects
-                )
-                melted_berm = (
-                    self._snowplow.melt_berm_at(self, local_cx, local_cy, dt)
-                    if self._snowplow is not None
-                    else False
-                )
-                if (melted_pile or melted_berm) and self._snowplow is not None:
-                    self._snowplow.reset_idle_timer()
-            except Exception as exc:
-                if self._guard is not None:
-                    self._guard.record_error("height_map", exc)
+        in_bounds = -40.0 <= local_cx <= w_log + 40.0 and -40.0 <= local_cy <= h_log + 40.0
+
+        # Toggle click-through dynamically: interactive only over piles, snowballs, or snowmen
+        want_interactive = in_bounds and self._builder.hit_test_interactive(
+            local_cx, local_cy, self._height_map
+        )
+        self._set_click_through(not want_interactive)
+
+        # Hover-to-melt: start only after ~0.6 s on a loose pile, never while holding
+        if self._melt_enabled and in_bounds and not self._builder.is_holding:
+            over_pile = self._builder.hit_test_interactive(local_cx, local_cy, self._height_map)
+            if over_pile:
+                self._melt_hover_time += dt
+            else:
+                self._melt_hover_time = 0.0
+
+            if self._melt_hover_time >= 0.60:
+                try:
+                    melted_pile = self._height_map.apply_hover_melt(
+                        local_cx, local_cy, dt, self._effects
+                    )
+                    melted_berm = (
+                        self._snowplow.melt_berm_at(self, local_cx, local_cy, dt)
+                        if self._snowplow is not None
+                        else False
+                    )
+                    if (melted_pile or melted_berm) and self._snowplow is not None:
+                        self._snowplow.reset_idle_timer()
+                except Exception as exc:
+                    if self._guard is not None:
+                        self._guard.record_error("height_map", exc)
+            else:
+                self._effects.set_glow(False, local_cx, local_cy, dt)
         else:
+            self._melt_hover_time = 0.0
             self._effects.set_glow(False, local_cx, local_cy, dt)
+
+        try:
+            self._builder.update(
+                dt,
+                self._height_map.surfaces,
+                self._height_map,
+                self._effects,
+                w_log,
+                h_log,
+            )
+        except Exception as exc:
+            if self._guard is not None:
+                self._guard.record_error("snowman_builder", exc)
 
         if self._on_frame_tick is not None and (self._guard is None or self._guard.is_enabled("snowplow")):
             try:
@@ -519,10 +581,45 @@ class OverlayWindow(QWidget):
                 f"Plow: {self._snowplow.state} | Idle: {self._snowplow.idle_timer:.1f}s",
             )
 
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        pos = event.position()
+        handled = self._builder.on_mouse_press(
+            event.button(), pos.x(), pos.y(), self._height_map, self._effects
+        )
+        if handled and event.button() == Qt.MouseButton.LeftButton:
+            self._melt_hover_time = 0.0
+            self._last_move_time = time.perf_counter()
+            self.grabMouse()
+            event.accept()
+        elif handled:
+            event.accept()
+        else:
+            event.ignore()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._builder.is_holding:
+            now = time.perf_counter()
+            dt = max(0.008, min(0.05, now - self._last_move_time))
+            self._last_move_time = now
+            pos = event.position()
+            self._builder.on_mouse_move(pos.x(), pos.y(), dt, self._height_map)
+            event.accept()
+        else:
+            event.ignore()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton and self._builder.is_holding:
+            self._builder.on_mouse_release(event.button())
+            self.releaseMouse()
+            event.accept()
+        else:
+            event.ignore()
+
     def paintEvent(self, event) -> None:  # noqa: N802
         painter = QPainter(self)
         try:
             self._snow.draw(painter)
+            self._builder.draw(painter)
             if self._guard is None or self._guard.is_enabled("golems"):
                 self._golems.draw(painter)
             if self._snowplow is not None and (self._guard is None or self._guard.is_enabled("snowplow")):
